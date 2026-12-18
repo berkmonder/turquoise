@@ -52,10 +52,14 @@ class Visit:
     page: str | None = None
 
 
-agent = Agent(instructions=INSTRUCTIONS, deps_type=Visit, name="turquoise")
+agent = Agent(deps_type=Visit, name="turquoise")
 
 
 @agent.instructions
+def instructions(ctx: RunContext[Visit]) -> str:
+    return "\n\n".join(part for part in (INSTRUCTIONS, the_page(ctx)) if part)
+
+
 def the_page(ctx: RunContext[Visit]) -> str:
     if not (ctx.deps and ctx.deps.page):
         return ""
