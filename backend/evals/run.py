@@ -215,11 +215,12 @@ def sampling(spec: dict) -> ModelSettings:
 async def evaluate(
     name: str, cases: list[dict], concurrency: int, spec: dict, label: str, source: Path, chats: Path | None
 ) -> dict[str, float]:
-    hooks = {"request": [record_request], "response": [record_response]}
     provider = OpenAIProvider(
         base_url=f"{settings.llm_url.rstrip('/')}/v1",
         api_key=settings.llm_key,
-        http_client=httpx.AsyncClient(timeout=600, event_hooks=hooks),
+        http_client=httpx.AsyncClient(
+            timeout=600, event_hooks={"request": [record_request], "response": [record_response]}
+        ),
     )
     model = OpenAIChatModel(name, provider=provider, settings=sampling(spec))
     run_name = f"{name}{label}"
