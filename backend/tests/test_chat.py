@@ -5,7 +5,6 @@ import httpx
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
-from openai import AsyncOpenAI
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -138,9 +137,9 @@ async def test_the_model_gets_one_system_message_and_it_comes_first():
         return httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m",
                                          "choices": [choice]})
 
-    client = AsyncOpenAI(api_key="x", base_url="http://llm/v1",
-                         http_client=httpx.AsyncClient(transport=httpx.MockTransport(llm)))
-    model = OpenAIChatModel("m", provider=OpenAIProvider(openai_client=client))
+    http = httpx.AsyncClient(transport=httpx.MockTransport(llm))
+    provider = OpenAIProvider(base_url="http://llm/v1", api_key="x", http_client=http)
+    model = OpenAIChatModel("m", provider=provider)
     first = await agent.run("hi", model=model, deps=Visit("/en/"))
     await agent.run("again", model=model, deps=Visit("/en/"), message_history=first.all_messages())
     for messages in sent:
