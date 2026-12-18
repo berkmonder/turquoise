@@ -100,7 +100,7 @@ async def converse(model: OpenAIChatModel, case: dict) -> dict:
             break
         history = result.all_messages()
         answers.append(result.output)
-        run = result.usage()
+        run = result.usage
         usage.update(requests=run.requests, input=run.input_tokens or 0, output=run.output_tokens or 0)
     tools = [
         p.tool_name
