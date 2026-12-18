@@ -1,6 +1,7 @@
 import json
 from typing import cast
 
+import httpx
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -13,9 +14,11 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.openai import OpenAIProvider
 
 from app import main
-from app.agent import agent
+from app.agent import Visit, agent
 from app.main import app
 from app.search import SearchIndex, Section
 from app.state import state
@@ -122,3 +125,25 @@ def test_the_page_header_is_only_a_path():
     assert page("/learn/llm/?x=1#top") == "/learn/llm/"
     assert page("https://evil.example/") is None
     assert page("//evil.example/") is None
+
+
+async def test_the_model_gets_one_system_message_and_it_comes_first():
+    sent: list[list[dict]] = []
+
+    def llm(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content)["messages"])
+        reply = {"role": "assistant", "content": "ok"}
+        choice = {"index": 0, "finish_reason": "stop", "message": reply}
+        return httpx.Response(200, json={"id": "x", "object": "chat.completion", "created": 0, "model": "m",
+                                         "choices": [choice]})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(llm))
+    provider = OpenAIProvider(base_url="http://llm/v1", api_key="x", http_client=http)
+    model = OpenAIChatModel("m", provider=provider)
+    first = await agent.run("hi", model=model, deps=Visit("/en/"))
+    await agent.run("again", model=model, deps=Visit("/en/"), message_history=first.all_messages())
+    for messages in sent:
+        assert [m["role"] for m in messages].count("system") == 1
+        assert messages[0]["role"] == "system"
+        assert messages[0]["content"].startswith("You are Turquoise")
+        assert "The visitor is on /en/." in messages[0]["content"]
