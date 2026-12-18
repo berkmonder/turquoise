@@ -126,7 +126,8 @@ async def record_response(response: httpx.Response) -> None:
     calls = CALLS.get()
     if calls and response.request.url.path.endswith("/chat/completions"):
         await response.aread()
-        calls[-1]["response"] = response.json()
+        if response.is_success:
+            calls[-1]["response"] = response.json()
 
 
 def plain(message: dict) -> dict:
