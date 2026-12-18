@@ -10,7 +10,7 @@ import json
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from pydantic_ai import Agent, RunContext
@@ -78,14 +78,25 @@ def _found(found: list[Section]) -> list[dict[str, str]]:
     return [{"title": s.title, "text": s.text, **({"url": s.url} if s.url else {})} for s in found]
 
 
+def _path(page: str) -> str:
+    path = urlsplit(page).path.strip("/")
+    return f"/{path}/" if path else "/"
+
+
 @agent.tool
-def read_page(ctx: RunContext[Visit]) -> list[dict[str, str]]:
-    """Read the page the visitor is on, section by section."""
-    return _found(page_sections(ctx.deps.page)[:12] if ctx.deps and ctx.deps.page else [])
+def read_page(ctx: RunContext[Visit], page: str | None = None, **_: Any) -> list[dict[str, str]]:
+    """Read a page of the website, section by section: the one the visitor is on, or another.
+
+    Args:
+        page: Another page's path or URL, e.g. /learn/llm/. Leave it out for the visitor's page.
+    """
+    here = ctx.deps.page if ctx.deps else None
+    found = page_sections(_path(page)) if page else []
+    return _found((found or (page_sections(here) if here else []))[:12])
 
 
 @agent.tool_plain
-def search_site(query: str) -> list[dict[str, str]]:
+def search_site(query: str, **_: Any) -> list[dict[str, str]]:
     """Search Berk's website, berkmonder.com: lessons (Learn, in Turkish), blog posts (Turkish), the about
     page and Turquoise. Each result has the page's URL.
 
@@ -96,7 +107,7 @@ def search_site(query: str) -> list[dict[str, str]]:
 
 
 @agent.tool_plain
-def search_profile(query: str) -> list[dict[str, str]]:
+def search_profile(query: str, **_: Any) -> list[dict[str, str]]:
     """Search Berk's CV: experience, skills, education, projects, availability and contact details.
 
     Args:
@@ -109,7 +120,7 @@ _sites: tuple[float, list[dict[str, str]]] = (0.0, [])
 
 
 @agent.tool_plain
-async def get_status() -> dict[str, object]:
+async def get_status(**_: Any) -> dict[str, object]:
     """Whether Berk's GPU (the model behind this assistant runs on it) is on, and whether Berk's sites are
     up right now (checked every 5 minutes by Upptime)."""
     global _sites

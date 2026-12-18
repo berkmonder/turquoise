@@ -147,3 +147,36 @@ async def test_the_model_gets_one_system_message_and_it_comes_first():
         assert messages[0]["role"] == "system"
         assert messages[0]["content"].startswith("You are Turquoise")
         assert "The visitor is on /en/." in messages[0]["content"]
+
+
+async def test_the_tools_take_another_page_and_ignore_arguments_they_dont_know():
+    state.site = SearchIndex([
+        Section("LLM nedir?", "Token ve bağlam", "https://berkmonder.com/learn/llm/temeller/llm-nedir/"),
+        Section("Altyapı", "Linux ve konteynerler", "https://berkmonder.com/learn/altyapi/"),
+        Section("Hakkımda", "Fizik ve evren", "https://berkmonder.com/about/"),
+    ])
+    calls = [
+        ToolCallPart("read_page", {"page": "https://berkmonder.com/learn/llm/temeller/llm-nedir"}, "other"),
+        ToolCallPart("read_page", {"query": "anything"}, "stray"),
+        ToolCallPart("read_page", {"page": "/no/such/page"}, "missing"),
+        ToolCallPart("get_status", {"info": "is it up?"}, "status"),
+        ToolCallPart("search_site", {"query": "Linux", "k": 9}, "search"),
+    ]
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returned = {p.tool_call_id: p.content for m in messages if isinstance(m, ModelRequest)
+                    for p in m.parts if isinstance(p, ToolReturnPart)}
+        if not returned:
+            return ModelResponse(parts=calls)
+        return ModelResponse(parts=[TextPart(json.dumps(returned, default=str))])
+
+    try:
+        result = await agent.run("?", model=FunctionModel(model), deps=Visit("/learn/altyapi/"))
+    finally:
+        state.site = None
+    got = json.loads(result.output)
+    assert [s["text"] for s in got["other"]] == ["Token ve bağlam"]
+    assert [s["text"] for s in got["stray"]] == ["Linux ve konteynerler"]
+    assert [s["text"] for s in got["missing"]] == ["Linux ve konteynerler"]
+    assert "gpu" in got["status"]
+    assert [s["text"] for s in got["search"]] == ["Linux ve konteynerler"]
