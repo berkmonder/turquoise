@@ -165,7 +165,9 @@ def summary(rows: list[dict]) -> dict[str, float]:
 
 def sampling(spec: dict) -> ModelSettings:
     extra = {k: spec[k] for k in ("top_k", "min_p", "repetition_penalty") if k in spec}
-    out = ModelSettings(**{k: spec[k] for k in ("temperature", "top_p", "presence_penalty") if k in spec})
+    out = ModelSettings(
+        **{k: spec[k] for k in ("temperature", "top_p", "presence_penalty", "max_tokens") if k in spec}
+    )
     if extra:
         out["extra_body"] = extra
     return out
