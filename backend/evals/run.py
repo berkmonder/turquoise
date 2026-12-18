@@ -222,10 +222,11 @@ async def evaluate(
     return scores
 
 
-def report() -> None:
+def report(names: list[str]) -> None:
     rows = {
         p.stem: [json.loads(line) for line in p.read_text().splitlines()]
         for p in sorted(RESULTS.glob("*.jsonl"))
+        if not names or p.stem in names
     }
     scores = {name: summary(r) for name, r in rows.items()}
     keys = [
@@ -256,10 +257,14 @@ async def main() -> None:
     parser.add_argument("--concurrency", type=int, default=settings.gpu_concurrency)
     parser.add_argument("--sampling", default="{}", help='e.g. {"top_k": 20, "presence_penalty": 1.5}')
     parser.add_argument("--label", default="", help="added to the run's name, e.g. +card")
-    parser.add_argument("--report", action="store_true", help="the table of every result in evals/results/")
+    parser.add_argument(
+        "--report",
+        action="store_true",
+        help="the table of the results in evals/results/ (all, or the runs named)",
+    )
     args = parser.parse_args()
     if args.report:
-        report()
+        report(args.models)
         return
     cases = [json.loads(line) for line in CASES.read_text().splitlines() if line.strip()]
     if args.only:
