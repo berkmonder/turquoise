@@ -138,11 +138,21 @@ def plain(message: dict) -> dict:
     return out
 
 
+def thinking(message: dict) -> str:
+    return (message.get("reasoning_content") or message.get("reasoning") or "").strip()
+
+
 def chat(calls: list[dict]) -> dict:
     last = calls[-1]
-    answer = last["response"]["choices"][0]["message"]
+    answers = [c["response"]["choices"][0]["message"] for c in calls if "response" in c]
+    messages = [plain(m) for m in last["request"]["messages"]] + [plain(answers[-1])]
+    asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
+    turn = [i for i in range(asked + 1, len(messages)) if messages[i]["role"] == "assistant"]
+    for i, answer in zip(turn, answers[-len(turn) :]):
+        if thought := thinking(answer):
+            messages[i]["reasoning_content"] = thought
     return {
-        "messages": [plain(m) for m in last["request"]["messages"]] + [plain(answer)],
+        "messages": messages,
         "tools": last["request"].get("tools", []),
         "served": last["response"].get("model"),
     }
