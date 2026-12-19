@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import json
 import re
@@ -10,6 +11,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import httpx
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.openai import OpenAIChatModel
@@ -26,6 +28,8 @@ HERE = Path(__file__).parent
 CASES = HERE / "cases.jsonl"
 RESULTS = HERE / "results"
 EXPERIMENT = "turquoise-evals"
+CALLS: contextvars.ContextVar[list | None] = contextvars.ContextVar("calls", default=None)
+THINK = re.compile(r"<think>.*?</think>\s*", re.S)
 TR = set(
     "ve bir bu için ile olarak da de mı mi mu mü değil çok daha gibi ama var yok nasıl neden hakkında şu "
     "olan ise veya kadar sonra önce her ben sen siz şey göre üzerinde sayfada sitede yapay ancak".split()
@@ -112,7 +116,41 @@ async def converse(model: OpenAIChatModel, case: dict) -> dict:
     return {"answers": answers, "tools": tools, "error": error, "seconds": time.monotonic() - start, **usage}
 
 
+async def record_request(request: httpx.Request) -> None:
+    calls = CALLS.get()
+    if calls is not None and request.url.path.endswith("/chat/completions"):
+        calls.append({"request": json.loads(request.content)})
+
+
+async def record_response(response: httpx.Response) -> None:
+    calls = CALLS.get()
+    if calls and response.request.url.path.endswith("/chat/completions"):
+        await response.aread()
+        if response.is_success:
+            calls[-1]["response"] = response.json()
+
+
+def plain(message: dict) -> dict:
+    out = {k: message[k] for k in ("role", "content", "tool_calls", "tool_call_id", "name") if message.get(k)}
+    if isinstance(out.get("content"), str):
+        out["content"] = THINK.sub("", out["content"]).strip()
+    out.setdefault("content", "")
+    return out
+
+
+def chat(calls: list[dict]) -> dict:
+    last = calls[-1]
+    answer = last["response"]["choices"][0]["message"]
+    return {
+        "messages": [plain(m) for m in last["request"]["messages"]] + [plain(answer)],
+        "tools": last["request"].get("tools", []),
+        "served": last["response"].get("model"),
+    }
+
+
 async def one(model: OpenAIChatModel, name: str, case: dict, traced: bool) -> dict:
+    calls = []
+    CALLS.set(calls)
     span = contextlib.nullcontext()
     if traced:
         import mlflow
@@ -141,6 +179,7 @@ async def one(model: OpenAIChatModel, name: str, case: dict, traced: bool) -> di
         "lang": case["lang"],
         "passed": passed,
         "checks": checks,
+        "chat": chat(calls) if calls and "response" in calls[-1] else None,
         **got,
     }
 
@@ -174,9 +213,15 @@ def sampling(spec: dict) -> ModelSettings:
 
 
 async def evaluate(
-    name: str, cases: list[dict], concurrency: int, spec: dict, label: str
+    name: str, cases: list[dict], concurrency: int, spec: dict, label: str, source: Path, chats: Path | None
 ) -> dict[str, float]:
-    provider = OpenAIProvider(base_url=f"{settings.llm_url.rstrip('/')}/v1", api_key=settings.llm_key)
+    provider = OpenAIProvider(
+        base_url=f"{settings.llm_url.rstrip('/')}/v1",
+        api_key=settings.llm_key,
+        http_client=httpx.AsyncClient(
+            timeout=600, event_hooks={"request": [record_request], "response": [record_response]}
+        ),
+    )
     model = OpenAIChatModel(name, provider=provider, settings=sampling(spec))
     run_name = f"{name}{label}"
     traced = bool(settings.mlflow_tracking_uri)
@@ -199,6 +244,13 @@ async def evaluate(
         path = RESULTS / f"{run_name}.jsonl"
         path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
         scores = summary(rows)
+        if chats:
+            with chats.open("a") as out:
+                for r in rows:
+                    if r["passed"] and r["chat"]:
+                        out.write(
+                            json.dumps({"id": r["id"], "model": name, **r["chat"]}, ensure_ascii=False) + "\n"
+                        )
         if traced:
             import mlflow
 
@@ -209,7 +261,7 @@ async def evaluate(
                 {
                     "model": name,
                     "cases": len(cases),
-                    "cases_sha": digest(CASES.read_text()),
+                    "cases_sha": digest(source.read_text()),
                     "instructions_sha": digest(INSTRUCTIONS),
                     "git_commit": commit,
                     "concurrency": concurrency,
@@ -218,7 +270,7 @@ async def evaluate(
             )
             mlflow.log_metrics(scores)
             mlflow.log_artifact(str(path))
-            mlflow.log_artifact(str(CASES))
+            mlflow.log_artifact(str(source))
     return scores
 
 
@@ -258,6 +310,10 @@ async def main() -> None:
     parser.add_argument("--sampling", default="{}", help='e.g. {"top_k": 20, "presence_penalty": 1.5}')
     parser.add_argument("--label", default="", help="added to the run's name, e.g. +card")
     parser.add_argument(
+        "--cases", type=Path, default=CASES, help="the questions (train.jsonl: training data)"
+    )
+    parser.add_argument("--chats", type=Path, help="adds each passing conversation here, as the model saw it")
+    parser.add_argument(
         "--report",
         action="store_true",
         help="the table of the results in evals/results/ (all, or the runs named)",
@@ -266,7 +322,7 @@ async def main() -> None:
     if args.report:
         report(args.models)
         return
-    cases = [json.loads(line) for line in CASES.read_text().splitlines() if line.strip()]
+    cases = [json.loads(line) for line in args.cases.read_text().splitlines() if line.strip()]
     if args.only:
         wanted = set(args.only.split(","))
         cases = [c for c in cases if c["id"] in wanted or c["cat"] in wanted]
@@ -280,7 +336,9 @@ async def main() -> None:
         Agent.instrument_all()
         mlflow.pydantic_ai.autolog(silent=True)
     for name in args.models:
-        scores = await evaluate(name, cases, args.concurrency, json.loads(args.sampling), args.label)
+        scores = await evaluate(
+            name, cases, args.concurrency, json.loads(args.sampling), args.label, args.cases, args.chats
+        )
         passed, errors = f"{scores['pass_rate']:.0%}", f"{scores['errors']:.0f}"
         print(f"{name}{args.label}: {passed} of {len(cases)} passed, {errors} errors", flush=True)
     await state.client.aclose()
