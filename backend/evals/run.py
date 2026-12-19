@@ -148,7 +148,7 @@ def chat(calls: list[dict]) -> dict:
     messages = [plain(m) for m in last["request"]["messages"]] + [plain(answers[-1])]
     asked = max(i for i, m in enumerate(messages) if m["role"] == "user")
     turn = [i for i in range(asked + 1, len(messages)) if messages[i]["role"] == "assistant"]
-    for i, answer in zip(turn, answers[-len(turn) :]):
+    for i, answer in zip(turn, answers[-len(turn) :], strict=True):
         if thought := thinking(answer):
             messages[i]["reasoning_content"] = thought
     return {
